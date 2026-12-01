@@ -90,7 +90,10 @@ All configuration is via environment variables, passed with `docker run -e` flag
 | `SESSION_ID` | random UUID | Pin a stable id to keep prompt caching across proxy restarts. |
 | `USER_AGENT` | `chof64/opencode-proxy/1.0` | Must identify as a coding agent. Generic SDK UAs are blocked. |
 | `MAX_BODY_BYTES` | `10485760` | Max request body size. Larger payloads get 413. |
-| `REQUEST_TIMEOUT_MS` | `60000` | Per-request timeout for both client and upstream. |
+| `REQUEST_TIMEOUT_MS` | `60000` | Per-request idle timeout for the client connection. |
+| `UPSTREAM_TIMEOUT_MS` | `300000` | Per-request idle timeout for the upstream connection. Keep above the slowest non-streaming generation. |
+
+Numeric settings are validated at boot: unset or empty values fall back to the defaults, while invalid or out-of-range values abort startup with a clear `[config]` error.
 
 ## How it works
 

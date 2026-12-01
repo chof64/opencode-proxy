@@ -96,6 +96,7 @@ function startProxy(extraEnv = {}) {
 let proxy;
 let overrideProxy;
 let autoProxy;
+let timeoutProxy;
 
 before(async () => {
   stub = http.createServer((req, res) => {
@@ -104,7 +105,8 @@ before(async () => {
       body += c;
     });
     req.on('end', () => {
-      seen.push({ method: req.method, url: req.url, headers: { ...req.headers }, body });
+      seen.push({ method: req.method, url: req.url, headers: { ...req.headers }, body, socketPort: req.socket.remotePort });
+      if (stubMode === 'hang') return; // never respond; proxy must time out
       if (stubMode === 'gzip') {
         res.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'gzip' });
         res.end(zlib.gzipSync(JSON.stringify({ ok: true, mode: 'gzip' })));
@@ -119,12 +121,14 @@ before(async () => {
   proxy = await startProxy();
   overrideProxy = await startProxy({ OPENCODE_API_KEY: 'override-key' });
   autoProxy = await startProxy({ COPILOT_COMPACTION_TOOLS_AUTO: '1' });
+  timeoutProxy = await startProxy({ UPSTREAM_TIMEOUT_MS: '100' });
 });
 
 after(() => {
   proxy?.kill();
   overrideProxy?.kill();
   autoProxy?.kill();
+  timeoutProxy?.kill();
   return new Promise((r) => stub.close(r));
 });
 
@@ -387,4 +391,64 @@ test('tools-auto passes non-JSON through and keeps 413 guard', async () => {
   });
   assert.equal(bigRes.status, 413);
   assert.equal(seen.length, 0);
+});
+
+test('loadConfig applies defaults and accepts valid overrides', () => {
+  const c = loadConfig({});
+  assert.equal(c.PORT, 8080);
+  assert.equal(c.HOST, '127.0.0.1');
+  assert.equal(c.MAX_BODY_BYTES, 10 * 1024 * 1024);
+  assert.equal(c.REQUEST_TIMEOUT_MS, 60_000);
+  assert.equal(c.UPSTREAM_TIMEOUT_MS, 300_000);
+
+  const c2 = loadConfig({ PORT: '9090', MAX_BODY_BYTES: '1024', REQUEST_TIMEOUT_MS: '5000', UPSTREAM_TIMEOUT_MS: '120000' });
+  assert.equal(c2.PORT, 9090);
+  assert.equal(c2.MAX_BODY_BYTES, 1024);
+  assert.equal(c2.REQUEST_TIMEOUT_MS, 5000);
+  assert.equal(c2.UPSTREAM_TIMEOUT_MS, 120_000);
+});
+
+test('loadConfig fails fast on invalid numeric env', () => {
+  for (const env of [
+    { PORT: 'abc' },
+    { PORT: '0' },
+    { PORT: '70000' },
+    { PORT: '8080.5' },
+    { MAX_BODY_BYTES: 'ten' },
+    { MAX_BODY_BYTES: '-1' },
+    { REQUEST_TIMEOUT_MS: 'soon' },
+    { UPSTREAM_TIMEOUT_MS: '1.5' },
+  ]) {
+    assert.throws(() => loadConfig(env), /\[config\]/);
+  }
+});
+
+test('loadConfig rejects header-unsafe SESSION_ID and USER_AGENT', () => {
+  assert.throws(() => loadConfig({ SESSION_ID: 'bad\x07id' }), /SESSION_ID/);
+  assert.throws(() => loadConfig({ USER_AGENT: 'bad\x01ua' }), /USER_AGENT/);
+  // control chars are stripped by clean() before validation, so \r\n\t pass
+  const ok = loadConfig({ SESSION_ID: 'a\rb\nc\td', USER_AGENT: 'ua/1.0' });
+  assert.equal(ok.SESSION_ID, 'abcd');
+});
+
+test('upstream timeout returns 502 when upstream never responds', async () => {
+  stubMode = 'hang';
+  try {
+    const res = await clientGet(timeoutProxy.port, '/zen/go/v1/models', { authorization: 'Bearer k' });
+    assert.equal(res.status, 502);
+    assert.equal(JSON.parse(res.body.toString()).error, 'proxy_error');
+  } finally {
+    stubMode = 'identity';
+  }
+});
+
+test('upstream connections are reused across requests (keep-alive)', async () => {
+  seen.length = 0;
+  await clientGet(proxy.port, '/zen/go/v1/models');
+  // let the freed socket settle back into the agent pool before the next call
+  await new Promise((r) => setTimeout(r, 50));
+  await clientGet(proxy.port, '/zen/go/v1/models');
+  assert.equal(seen.length, 2);
+  assert.ok(seen[0].socketPort, 'stub should see a remote port');
+  assert.equal(seen[0].socketPort, seen[1].socketPort);
 });

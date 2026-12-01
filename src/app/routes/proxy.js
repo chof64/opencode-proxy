@@ -34,8 +34,10 @@ export function handleProxy(req, res, config) {
     TARGET_HOST,
     TARGET_PORT,
     upstreamRequest,
+    upstreamAgent,
     MAX_BODY_BYTES,
     REQUEST_TIMEOUT_MS,
+    UPSTREAM_TIMEOUT_MS,
     OVERRIDE_KEY,
     SESSION_ID,
     USER_AGENT,
@@ -91,6 +93,7 @@ export function handleProxy(req, res, config) {
     path: targetPath,
     method: req.method,
     headers,
+    agent: upstreamAgent,
   };
 
   const started = Date.now();
@@ -186,9 +189,9 @@ export function handleProxy(req, res, config) {
         proxyRes.pipe(res);
       });
 
-      proxyReq.setTimeout(REQUEST_TIMEOUT_MS);
+      proxyReq.setTimeout(UPSTREAM_TIMEOUT_MS);
       proxyReq.on('timeout', () => {
-        console.error(`[err] upstream timeout after ${REQUEST_TIMEOUT_MS}ms`);
+        console.error(`[err] upstream timeout after ${UPSTREAM_TIMEOUT_MS}ms`);
         proxyReq.destroy(new Error('upstream timeout'));
       });
 
@@ -230,9 +233,9 @@ export function handleProxy(req, res, config) {
   });
 
   // Timeout (upstream)
-  proxyReq.setTimeout(REQUEST_TIMEOUT_MS);
+  proxyReq.setTimeout(UPSTREAM_TIMEOUT_MS);
   proxyReq.on('timeout', () => {
-    console.error(`[err] upstream timeout after ${REQUEST_TIMEOUT_MS}ms`);
+    console.error(`[err] upstream timeout after ${UPSTREAM_TIMEOUT_MS}ms`);
     proxyReq.destroy(new Error('upstream timeout'));
   });
 
